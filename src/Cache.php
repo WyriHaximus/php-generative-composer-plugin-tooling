@@ -7,20 +7,30 @@ namespace WyriHaximus\Composer\GenerativePluginTooling;
 use JsonSerializable;
 
 use function array_fill_keys;
+use function array_flip;
+use function array_intersect_key;
 use function array_is_list;
 use function array_key_exists;
 use function array_keys;
+use function base64_decode;
 use function file_exists;
+use function file_get_contents;
 use function implode;
+use function in_array;
 use function is_array;
 use function is_bool;
 use function is_string;
+use function json_decode;
 use function ksort;
 use function md5;
 use function md5_file;
+use function rtrim;
+use function serialize;
+use function str_contains;
 use function str_replace;
 use function str_starts_with;
 use function strlen;
+use function strtolower;
 use function substr;
 
 use const DIRECTORY_SEPARATOR;
@@ -109,25 +119,50 @@ final class Cache implements JsonSerializable
 
     public function installedJsonHashMatches(string $installedJsonPath): bool
     {
-        if (! $this->enabled || $this->installedJsonHash === '' || ! file_exists($installedJsonPath)) {
+        if (! $this->enabled) {
             return false;
         }
 
-        return $this->installedJsonHash === md5_file($installedJsonPath);
+        $hash = $this->hashInstalledJson($installedJsonPath);
+
+        return $hash !== '' && str_starts_with($this->installedJsonHash, $hash);
     }
 
     public function setInstalledJsonHash(string $installedJsonPath): void
     {
-        if (! $this->enabled || ! file_exists($installedJsonPath)) {
+        if (! $this->enabled) {
             return;
         }
 
-        $hash = md5_file($installedJsonPath);
-        if ($hash === false) {
-            return;
+        $this->installedJsonHash = $this->hashInstalledJson($installedJsonPath);
+    }
+
+    /**
+     * The hash of the production packages followed by the one of the dev packages, without the latter on `--no-dev`. That
+     * makes the hash of a `--no-dev` install the start of the hash of a dev install with the same production packages.
+     *
+     * Only uses what identifies the code of a package, Composer doesn't update the rest of an already installed package.
+     */
+    private function hashInstalledJson(string $installedJsonPath): string
+    {
+        $contents = file_exists($installedJsonPath) ? file_get_contents($installedJsonPath) : false;
+        if ($contents === false) {
+            return '';
         }
 
-        $this->installedJsonHash = $hash;
+        /** @var array{packages?: list<array{name: string}>, dev?: bool, dev-package-names?: list<string>}|null $installed */
+        $installed  = json_decode($contents, true);
+        $production = $dev = [];
+        foreach ($installed['packages'] ?? [] as $package) {
+            $identity = array_intersect_key($package, array_flip(['name', 'version', 'source', 'dist']));
+            if (in_array(strtolower($package['name']), $installed['dev-package-names'] ?? [], true)) {
+                $dev[] = $identity;
+            } else {
+                $production[] = $identity;
+            }
+        }
+
+        return md5(serialize($production)) . ($installed['dev'] ?? true ? md5(serialize($dev)) : '');
     }
 
     public function fileHash(string $filePath, string $hash): void
@@ -225,6 +260,8 @@ final class Cache implements JsonSerializable
     }
 
     /**
+     * Items holding a path inside the project aren't cached, that path is different on every machine using this cache.
+     *
      * @param array<int, string> $items
      * @param class-string       $collector
      */
@@ -232,6 +269,15 @@ final class Cache implements JsonSerializable
     {
         if (! $this->enabled) {
             return;
+        }
+
+        unset($this->collectedItems[$plugin][$class][$collector]);
+
+        $root = rtrim($this->normalizePath($this->root), DIRECTORY_SEPARATOR);
+        foreach ($items as $item) {
+            if ($root !== '' && str_contains($this->normalizePath((string) base64_decode($item, true)), $root)) {
+                return;
+            }
         }
 
         $this->collectedItems[$plugin][$class][$collector] = $items;

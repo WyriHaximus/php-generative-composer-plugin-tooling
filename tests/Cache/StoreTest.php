@@ -22,7 +22,6 @@ use function file_put_contents;
 use function fopen;
 use function is_dir;
 use function json_encode;
-use function md5_file;
 use function mkdir;
 use function unlink;
 
@@ -51,22 +50,21 @@ final class StoreTest extends TestCase
     }
 
     #[Test]
-    public function constructLoadsMatchingCacheAndFailedReflections(): void
+    public function constructLoadsDevCacheAndFailedReflectionsOnNoDev(): void
     {
         $vendorDir         = $this->vendorDir();
         $installedJsonPath = $vendorDir . 'composer' . DIRECTORY_SEPARATOR . 'installed.json';
         mkdir($vendorDir . 'composer', 0o755, true);
-        file_put_contents($installedJsonPath, '{"packages":[]}');
-
-        $hash = md5_file($installedJsonPath);
-        self::assertNotFalse($hash);
+        file_put_contents($installedJsonPath, '{"packages":[{"name":"a/a"},{"name":"b/b"}],"dev":true,"dev-package-names":["b/b"]}');
 
         $cacheFilePath = $this->cacheFilePath('matching.json');
-        $this->writeCacheFile($cacheFilePath, [
-            'installedJsonHash' => $hash,
-            'failedReflections' => [Plugin::class],
-        ]);
+        Store::setUp($cacheFilePath, $vendorDir);
+        Store::cache()->failedReflection(Plugin::class);
+        self::assertTrue(Store::store(new TestIo()));
+        $this->resetStores();
 
+        // What `composer install --no-dev` leaves behind for the same composer.lock
+        file_put_contents($installedJsonPath, '{"packages":[{"name":"a/a"}],"dev":false,"dev-package-names":[]}');
         Store::setUp($cacheFilePath, $vendorDir);
 
         self::assertTrue(Store::cache()->hasFailedReflection(Plugin::class));
