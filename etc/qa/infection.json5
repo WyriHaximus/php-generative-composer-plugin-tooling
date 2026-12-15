@@ -19,7 +19,6 @@
         "@default": true,
         "ArrayItemRemoval": {
             "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::classFilterOutcomeKey::214",
                 "WyriHaximus\\Composer\\GenerativePluginTooling\\Helper\\ItemSerializer::unserialize::30"
             ]
         },
@@ -39,73 +38,9 @@
                 "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache\\ClassFilterFileContentHash::hash::32"
             ]
         },
-        "FalseValue": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::hasCollectedItemsForClass::314",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::hasFailedReflection::231"
-            ]
-        },
-        "Identical": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::classFilePath::240"
-            ]
-        },
-        "LogicalAnd": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::ksortStringKeys::366"
-            ]
-        },
         "LogicalAndSingleSubExprNegation": {
             "ignore": [
                 "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache\\ClassFilterFileContentHash::collect::46"
-            ]
-        },
-        "LogicalNot": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::classFilePath::240",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::classFilterOutcome::205",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::collectedItems::270",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::failedReflection::220",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::fileHash::170",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::getClassAbsoluteFilePath::250",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::hasCollectedItemsForClass::313",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Filter\\Operators\\Class\\LogicalNot::__invoke::19"
-            ]
-        },
-        "LogicalOrAllSubExprNegation": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::classFilePath::240"
-            ]
-        },
-        "LogicalOrNegation": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::classFilePath::240"
-            ]
-        },
-        "LogicalOr": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::classFilePath::240"
-            ]
-        },
-        "ReturnRemoval": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::classFilePath::241",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::collectedItems::271",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::failedReflection::221",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::fileHash::171",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::getClassAbsoluteFilePath::251",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::hasCollectedItemsForClass::314",
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::hasFailedReflection::231"
-            ]
-        },
-        "Ternary": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::getClassFilterOutcome::198"
-            ]
-        },
-        "TrueValue": {
-            "ignore": [
-                "WyriHaximus\\Composer\\GenerativePluginTooling\\Cache::fromJSON::106"
             ]
         }
     },

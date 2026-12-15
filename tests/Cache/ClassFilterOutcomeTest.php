@@ -8,9 +8,6 @@ use PHPUnit\Framework\Attributes\Test;
 use WyriHaximus\Composer\GenerativePluginTooling\Cache;
 use WyriHaximus\TestUtilities\TestCase;
 
-use function ksort;
-use function md5;
-
 final class ClassFilterOutcomeTest extends TestCase
 {
     #[Test]
@@ -20,7 +17,7 @@ final class ClassFilterOutcomeTest extends TestCase
         $cache->classFilterOutcome('Vendor\\Class', 'filter-hash', true);
 
         self::assertSame(
-            [md5('Vendor\\Class_=_filter-hash') => true],
+            ['Vendor\\Class' => ['filter-hash' => true]],
             $cache->jsonSerialize()['classFilterOutcome'],
         );
         self::assertTrue($cache->getClassFilterOutcome('Vendor\\Class', 'filter-hash'));
@@ -36,8 +33,10 @@ final class ClassFilterOutcomeTest extends TestCase
         $cache->classFilterOutcome('A\\B', 'hash-two', false);
 
         self::assertSame([
-            md5('A\\B_=_hash-one') => true,
-            md5('A\\B_=_hash-two') => false,
+            'A\\B' => [
+                'hash-one' => true,
+                'hash-two' => false,
+            ],
         ], $cache->jsonSerialize()['classFilterOutcome']);
         self::assertTrue($cache->getClassFilterOutcome('A\\B', 'hash-one'));
         self::assertFalse($cache->getClassFilterOutcome('A\\B', 'hash-two'));
@@ -50,16 +49,10 @@ final class ClassFilterOutcomeTest extends TestCase
         $cache->classFilterOutcome('ClassA', 'shared-hash', true);
         $cache->classFilterOutcome('ClassB', 'shared-hash', false);
 
-        $serialized = $cache->jsonSerialize();
-        self::assertIsArray($serialized['classFilterOutcome']);
-        $outcomes = $serialized['classFilterOutcome'];
-        $expected = [
-            md5('ClassA_=_shared-hash') => true,
-            md5('ClassB_=_shared-hash') => false,
-        ];
-        ksort($expected);
-        ksort($outcomes);
-        self::assertSame($expected, $outcomes);
+        self::assertSame([
+            'ClassA' => ['shared-hash' => true],
+            'ClassB' => ['shared-hash' => false],
+        ], $cache->jsonSerialize()['classFilterOutcome']);
         self::assertTrue($cache->getClassFilterOutcome('ClassA', 'shared-hash'));
         self::assertFalse($cache->getClassFilterOutcome('ClassB', 'shared-hash'));
     }
@@ -67,9 +60,8 @@ final class ClassFilterOutcomeTest extends TestCase
     #[Test]
     public function fromJSONPreseededOutcomesRoundTrip(): void
     {
-        $preseededKey = md5('Preseeded\\Class_=_preseeded-hash');
-        $cache        = Cache::fromJSON([
-            'classFilterOutcome' => [$preseededKey => false],
+        $cache = Cache::fromJSON([
+            'classFilterOutcome' => ['Preseeded\\Class' => ['preseeded-hash' => false]],
         ], '');
 
         self::assertFalse($cache->getClassFilterOutcome('Preseeded\\Class', 'preseeded-hash'));
@@ -79,13 +71,13 @@ final class ClassFilterOutcomeTest extends TestCase
     #[Test]
     public function disabledCacheNeitherStoresNorReads(): void
     {
-        $key   = md5('Vendor\\Class_=_filter-hash');
-        $cache = new Cache('', [], [$key => true], [], [], [], '', false, []);
+        $outcomes = ['Vendor\\Class' => ['filter-hash' => true]];
+        $cache    = new Cache('', [], $outcomes, [], [], '', false, []);
 
         self::assertNull($cache->getClassFilterOutcome('Vendor\\Class', 'filter-hash'));
 
         $cache->classFilterOutcome('Vendor\\Class', 'filter-hash', false);
-        self::assertSame([$key => true], $cache->jsonSerialize()['classFilterOutcome']);
+        self::assertSame($outcomes, $cache->jsonSerialize()['classFilterOutcome']);
         self::assertNull($cache->getClassFilterOutcome('Vendor\\Class', 'filter-hash'));
     }
 }

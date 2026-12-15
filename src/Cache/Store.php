@@ -7,7 +7,6 @@ namespace WyriHaximus\Composer\GenerativePluginTooling\Cache;
 use Composer\IO\IOInterface;
 use Throwable;
 use WyriHaximus\Composer\GenerativePluginTooling\Cache;
-use WyriHaximus\Composer\GenerativePluginTooling\FailedReflectionsStore;
 
 use function assert;
 use function dirname;
@@ -21,6 +20,7 @@ use function is_string;
 use function json_decode;
 use function json_encode;
 use function mkdir;
+use function realpath;
 use function rtrim;
 
 use const DIRECTORY_SEPARATOR;
@@ -50,17 +50,15 @@ final class Store
             }
         }
 
-        $installedJsonPath = $this->installedJsonPath();
-        $cache             = Cache::fromJSON($json, $this->cacheFilePath->root);
-        if (! $cache->installedJsonHashMatches($installedJsonPath)) {
-            $cache = Cache::fromJSON([], $this->cacheFilePath->root);
+        // Reflected files and items contain the real path, which is another one when the project is behind a symlink
+        $realRoot = $this->cacheFilePath->root === '' ? false : realpath($this->cacheFilePath->root);
+        $root     = $realRoot === false ? $this->cacheFilePath->root : $realRoot . DIRECTORY_SEPARATOR;
+        $cache    = Cache::fromJSON($json, $root);
+        if (! $cache->installedJsonHashMatches($this->installedJsonPath())) {
+            $cache = Cache::fromJSON([], $root);
         }
 
         $this->cache = $cache;
-
-        foreach ($this->cache->failedReflectionClasses() as $class) {
-            FailedReflectionsStore::add($class);
-        }
     }
 
     public static function setUp(CacheFilePath $cacheFilePath, string $vendorDir): void

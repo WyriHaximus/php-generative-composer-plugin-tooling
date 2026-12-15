@@ -7,6 +7,7 @@ namespace WyriHaximus\Tests\Composer\GenerativePluginTooling;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use ReflectionProperty;
+use RuntimeException;
 use WyriHaximus\Composer\GenerativePluginTooling\Cache;
 use WyriHaximus\Composer\GenerativePluginTooling\Helper\ItemSerializer;
 use WyriHaximus\Tests\Composer\GenerativePluginTooling\Support\FilesystemFixtures;
@@ -14,13 +15,12 @@ use WyriHaximus\Tests\Composer\GenerativePluginTooling\Support\SuppressExpectedE
 use WyriHaximus\TestUtilities\TestCase;
 
 use function array_map;
-use function dirname;
 use function file_put_contents;
 use function json_encode;
-use function ksort;
 use function md5;
 use function md5_file;
-use function str_replace;
+use function restore_error_handler;
+use function set_error_handler;
 use function strtolower;
 use function sys_get_temp_dir;
 use function tempnam;
@@ -37,29 +37,25 @@ final class CacheTest extends TestCase
         $cache = Cache::disabled();
 
         self::assertFalse($cache->isEnabled());
-        self::assertFalse($cache->fileHashMatches(__FILE__));
+        self::assertFalse($cache->classFilesMatch(self::class));
         self::assertNull($cache->getClassFilterOutcome(self::class, self::class));
         self::assertFalse($cache->hasFailedReflection(self::class));
         self::assertFalse($cache->installedJsonHashMatches(__FILE__));
-        self::assertNull($cache->getClassAbsoluteFilePath(self::class));
         self::assertNull($cache->getCollectedItems('plugin/name', self::class, Collector::class));
         self::assertFalse($cache->hasCollectedItems('plugin/name', self::class, Collector::class));
         self::assertFalse($cache->hasCollectedItemsForClass('plugin/name', self::class, [new Collector()]));
 
-        $cache->fileHash(__FILE__, 'hash');
+        $cache->classFiles(self::class, [__FILE__ => 'hash']);
         $cache->classFilterOutcome(self::class, self::class, true);
         $cache->failedReflection(self::class);
-        $cache->classFilePath(self::class, __FILE__);
-        $cache->classFilePath(self::class, '');
         $cache->setInstalledJsonHash(__FILE__);
         $cache->collectedItems('plugin/name', self::class, self::class, [ItemSerializer::serialize(new Item('event', self::class, 'method', false, false))]);
 
         self::assertSame([
-            'classFilePaths' => [],
+            'classFiles' => [],
             'classFilterOutcome' => [],
             'collectedItems' => [],
             'failedReflections' => [],
-            'fileHashes' => [],
             'installedJsonHash' => '',
         ], $cache->jsonSerialize());
     }
@@ -67,36 +63,30 @@ final class CacheTest extends TestCase
     #[Test]
     public function fromJSONCreatesEnabledCache(): void
     {
+        $cache = Cache::fromJSON(['installedJsonHash' => 123], '');
+
+        self::assertTrue($cache->isEnabled());
         self::assertSame([
-            'classFilePaths' => [],
+            'classFiles' => [],
             'classFilterOutcome' => [],
             'collectedItems' => [],
             'failedReflections' => [],
-            'fileHashes' => [],
             'installedJsonHash' => '',
-        ], Cache::fromJSON([], '')->jsonSerialize());
-
-        $cache = Cache::fromJSON([], '');
-
-        self::assertTrue($cache->isEnabled());
-        $cache->fileHash(__FILE__, 'hash');
-        self::assertTrue($cache->fileHashMatches(__FILE__));
-        self::assertSame([__FILE__ => 'hash'], $cache->jsonSerialize()['fileHashes']);
+        ], $cache->jsonSerialize());
     }
 
     #[Test]
     public function fromJSONPreservesPopulatedState(): void
     {
-        $cache = Cache::fromJSON([
-            'fileHashes' => ['some-file.php' => 'abc123'],
+        $json = [
+            'classFiles' => [self::class => ['path/to/class.php' => 'abc123']],
+            'classFilterOutcome' => [self::class => ['filter' => true]],
             'collectedItems' => ['plugin/name' => [self::class => [Collector::class => ['item-1', 'item-2']]]],
-            'classFilePaths' => [self::class => 'path/to/class.php'],
-        ], '');
+            'failedReflections' => [Item::class],
+            'installedJsonHash' => 'hash',
+        ];
 
-        self::assertTrue($cache->isEnabled());
-        self::assertSame(['some-file.php' => 'abc123'], $cache->jsonSerialize()['fileHashes']);
-        self::assertSame(['item-1', 'item-2'], $cache->getCollectedItems('plugin/name', self::class, Collector::class));
-        self::assertSame('path' . DIRECTORY_SEPARATOR . 'to' . DIRECTORY_SEPARATOR . 'class.php', $cache->getClassAbsoluteFilePath(self::class));
+        self::assertSame($json, Cache::fromJSON($json, '')->jsonSerialize());
     }
 
     #[Test]
@@ -111,11 +101,10 @@ final class CacheTest extends TestCase
 
         $cache = new Cache(
             '',
-            [$file => $hash],
-            [md5(self::class . '_=_filter') => true],
+            [self::class => [$file => $hash]],
+            [self::class => ['filter' => true]],
             [self::class => true],
             ['plugin/name' => [self::class => [Collector::class => ['item']]]],
-            [self::class => $file],
             $this->installedJsonHash($file),
             false,
             [],
@@ -123,10 +112,9 @@ final class CacheTest extends TestCase
 
         self::assertFalse($cache->isEnabled());
         self::assertFalse($cache->installedJsonHashMatches($file));
-        self::assertFalse($cache->fileHashMatches($file));
+        self::assertFalse($cache->classFilesMatch(self::class));
         self::assertNull($cache->getClassFilterOutcome(self::class, 'filter'));
         self::assertFalse($cache->hasFailedReflection(self::class));
-        self::assertNull($cache->getClassAbsoluteFilePath(self::class));
         self::assertNull($cache->getCollectedItems('plugin/name', self::class, Collector::class));
         self::assertFalse($cache->hasCollectedItems('plugin/name', self::class, Collector::class));
         self::assertFalse($cache->hasCollectedItemsForClass('plugin/name', self::class, [new Collector()]));
@@ -138,44 +126,122 @@ final class CacheTest extends TestCase
     #[Test]
     public function disabledCacheHasFailedReflectionIgnoresStoredClasses(): void
     {
-        $cache = new Cache('', [], [], [self::class => true], [], [], '', false, []);
+        $cache = new Cache('', [], [], [self::class => true], [], '', false, []);
 
         self::assertFalse($cache->hasFailedReflection(self::class));
     }
 
     #[Test]
-    public function fileHashMatchesUsesMemoOverRecomputedHash(): void
+    public function classFilesMatchUntilAFileChanges(): void
     {
-        $file = tempnam(sys_get_temp_dir(), 'cache-memo-');
-        self::assertNotFalse($file);
-        file_put_contents($file, 'contents');
+        $root  = $this->getTmpDir();
+        $files = [$root . 'b.php' => md5('b'), $root . 'a.php' => md5('a')];
+        file_put_contents($root . 'a.php', 'a');
+        file_put_contents($root . 'b.php', 'b');
 
-        $root  = dirname($file) . DIRECTORY_SEPARATOR;
         $cache = Cache::fromJSON([], $root);
-        $hash  = md5_file($file);
-        self::assertNotFalse($hash);
-        $cache->fileHash($file, $hash);
+        self::assertFalse($cache->classFilesMatch(self::class));
+        $cache->classFiles(self::class, $files);
+        self::assertTrue($cache->classFilesMatch(self::class));
 
-        self::assertTrue($cache->fileHashMatches($file));
+        $json = $cache->jsonSerialize();
+        self::assertSame([self::class => ['a.php' => md5('a'), 'b.php' => md5('b')]], $json['classFiles']);
+        self::assertTrue(Cache::fromJSON($json, $root)->classFilesMatch(self::class));
 
-        $fileHashes = new ReflectionProperty($cache, 'fileHashes');
-        $fileHashes->setValue($cache, []);
+        file_put_contents($root . 'b.php', 'changed');
+        self::assertFalse(Cache::fromJSON($json, $root)->classFilesMatch(self::class));
 
-        self::assertTrue($cache->fileHashMatches($file));
+        unlink($root . 'b.php');
+        self::assertFalse(Cache::fromJSON($json, $root)->classFilesMatch(self::class));
+    }
 
-        unlink($file);
+    #[Test]
+    public function classFilesDoNotMatchWhenAFileIsUnreadable(): void
+    {
+        $file  = FilesystemFixtures::pathThatExistsButCannotBeReadAsFile();
+        $cache = Cache::fromJSON(['classFiles' => [self::class => [$file => md5('a')]]], '');
+
+        set_error_handler(static function (int $level, string $message): never {
+            throw new RuntimeException($message);
+        });
+        try {
+            self::assertFalse($cache->classFilesMatch(self::class));
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    #[Test]
+    public function classFilesAreOnlyReadOnce(): void
+    {
+        $root = $this->getTmpDir();
+        file_put_contents($root . 'a.php', 'a');
+        $cache = Cache::fromJSON(['classFiles' => [self::class => ['a.php' => md5('a')]]], $root);
+
+        self::assertTrue($cache->classFilesMatch(self::class));
+        $cache->classFiles(Item::class, [$root . 'b.php' => md5('b')]);
+        file_put_contents($root . 'a.php', 'changed');
+        self::assertTrue($cache->classFilesMatch(self::class));
+    }
+
+    #[Test]
+    public function classFilesMatchUsesTheContentsThatWereReflected(): void
+    {
+        $root = $this->getTmpDir();
+        file_put_contents($root . 'a.php', 'a');
+        $cache = Cache::fromJSON(['classFiles' => [self::class => ['a.php' => md5('a')]]], $root);
+        self::assertTrue($cache->classFilesMatch(self::class));
+
+        $cache->classFiles(self::class, [$root . 'a.php' => md5('changed')]);
+
+        self::assertTrue($cache->classFilesMatch(self::class));
+    }
+
+    /** @return iterable<string, array{array<string, string>, array<string, string>, bool}> */
+    public static function classFileChanges(): iterable
+    {
+        yield 'the same files' => [['a.php' => 'a', 'b.php' => 'b'], ['b.php' => 'b', 'a.php' => 'a'], true];
+        yield 'other contents' => [['a.php' => 'a'], ['a.php' => 'changed'], false];
+        yield 'another file' => [['a.php' => 'a'], ['b.php' => 'a'], false];
+        yield 'an extra file' => [['a.php' => 'a'], ['a.php' => 'a', 'b.php' => 'b'], false];
+        yield 'unknown files' => [['a.php' => 'a'], [], false];
+        yield 'files that stay unknown' => [[], [], false];
+    }
+
+    /**
+     * @param array<string, string> $before
+     * @param array<string, string> $after
+     */
+    #[Test]
+    #[DataProvider('classFileChanges')]
+    public function classFilesForgetsTheResultsFromOtherContents(array $before, array $after, bool $kept): void
+    {
+        $cache = Cache::fromJSON([], '');
+        foreach ([self::class, Item::class] as $class) {
+            $cache->classFiles($class, $before);
+            $cache->classFilterOutcome($class, 'filter', true);
+            $cache->collectedItems('plugin/a', $class, Collector::class, ['item']);
+            $cache->collectedItems('plugin/b', $class, Collector::class, ['item']);
+        }
+
+        $cache->classFiles(self::class, $after);
+
+        self::assertSame($kept ? true : null, $cache->getClassFilterOutcome(self::class, 'filter'));
+        self::assertSame($kept, $cache->hasCollectedItems('plugin/a', self::class, Collector::class));
+        self::assertSame($kept, $cache->hasCollectedItems('plugin/b', self::class, Collector::class));
+        self::assertTrue($cache->getClassFilterOutcome(Item::class, 'filter'));
+        self::assertTrue($cache->hasCollectedItems('plugin/a', Item::class, Collector::class));
+        self::assertTrue($cache->hasCollectedItems('plugin/b', Item::class, Collector::class));
     }
 
     #[Test]
     public function jsonSerializeSortsStringKeysAtAllLevels(): void
     {
         $cache = Cache::fromJSON([], '');
-        $cache->fileHash('z-file.php', 'hash-z');
-        $cache->fileHash('a-file.php', 'hash-a');
+        $cache->classFiles(Item::class, ['z-file.php' => 'hash-z', 'a-file.php' => 'hash-a']);
+        $cache->classFiles(Collector::class, ['a-file.php' => 'hash-a']);
         $cache->classFilterOutcome(Item::class, 'filter-b', true);
         $cache->classFilterOutcome(Collector::class, 'filter-a', false);
-        $cache->classFilePath(Item::class, 'z-file.php');
-        $cache->classFilePath(Collector::class, 'a-file.php');
         $cache->failedReflection(Item::class);
         $cache->failedReflection(Collector::class);
         $cache->collectedItems('plugin/z', Item::class, Item::class, ['item-b']);
@@ -183,18 +249,15 @@ final class CacheTest extends TestCase
         $cache->collectedItems('plugin/a', Collector::class, Item::class, ['item-z']);
         $cache->collectedItems('plugin/a', Item::class, Collector::class, ['item-nested']);
 
-        $filterOutcomes = [
-            md5(Collector::class . '_=_filter-a') => false,
-            md5(Item::class . '_=_filter-b') => true,
-        ];
-        ksort($filterOutcomes);
-
         self::assertSame([
-            'classFilePaths' => [
-                Collector::class => 'a-file.php',
-                Item::class => 'z-file.php',
+            'classFiles' => [
+                Collector::class => ['a-file.php' => 'hash-a'],
+                Item::class => ['a-file.php' => 'hash-a', 'z-file.php' => 'hash-z'],
             ],
-            'classFilterOutcome' => $filterOutcomes,
+            'classFilterOutcome' => [
+                Collector::class => ['filter-a' => false],
+                Item::class => ['filter-b' => true],
+            ],
             'collectedItems' => [
                 'plugin/a' => [
                     Collector::class => [
@@ -212,31 +275,8 @@ final class CacheTest extends TestCase
                 ],
             ],
             'failedReflections' => [Item::class, Collector::class],
-            'fileHashes' => [
-                'a-file.php' => 'hash-a',
-                'z-file.php' => 'hash-z',
-            ],
             'installedJsonHash' => '',
         ], $cache->jsonSerialize());
-    }
-
-    #[Test]
-    public function fileHashMatchesUsesRelativePaths(): void
-    {
-        $file = tempnam(sys_get_temp_dir(), 'cache-test-');
-        self::assertNotFalse($file);
-        file_put_contents($file, 'contents');
-
-        $root  = dirname($file) . DIRECTORY_SEPARATOR;
-        $cache = Cache::fromJSON([], $root);
-        $hash  = md5_file($file);
-        self::assertNotFalse($hash);
-        $cache->fileHash($file, $hash);
-
-        self::assertTrue($cache->fileHashMatches($file));
-        self::assertTrue($cache->fileHashMatches($file));
-
-        unlink($file);
     }
 
     #[Test]
@@ -248,7 +288,6 @@ final class CacheTest extends TestCase
             [],
             [],
             ['plugin/name' => [self::class => [Collector::class => ['item']]]],
-            [],
             '',
             false,
             [],
@@ -258,70 +297,12 @@ final class CacheTest extends TestCase
     }
 
     #[Test]
-    public function relativePathWithEmptyRootKeepsAbsoluteFileHashKeys(): void
+    public function classFilesUsesRelativePathsWithMixedDirectorySeparators(): void
     {
-        $file = tempnam(sys_get_temp_dir(), 'cache-empty-root-');
-        self::assertNotFalse($file);
-        file_put_contents($file, 'contents');
+        $cache = Cache::fromJSON([], 'C:\\Users\\example\\AppData/');
+        $cache->classFiles(self::class, ['C:\\Users\\example\\AppData\\src/Foo.php' => 'hash']);
 
-        $cache = Cache::fromJSON([], '');
-        $hash  = md5_file($file);
-        self::assertNotFalse($hash);
-        $cache->fileHash($file, $hash);
-
-        self::assertSame([$file => $hash], $cache->jsonSerialize()['fileHashes']);
-        self::assertTrue($cache->fileHashMatches($file));
-
-        unlink($file);
-    }
-
-    #[Test]
-    public function classFilePathRoundTrips(): void
-    {
-        $file = tempnam(sys_get_temp_dir(), 'cache-test-');
-        self::assertNotFalse($file);
-
-        $root  = dirname($file) . DIRECTORY_SEPARATOR;
-        $cache = Cache::fromJSON([], $root);
-        $cache->classFilePath(self::class, $file);
-
-        self::assertSame($file, $cache->getClassAbsoluteFilePath(self::class));
-
-        unlink($file);
-    }
-
-    #[Test]
-    public function classFilePathRoundTripsWithMixedDirectorySeparators(): void
-    {
-        $root = 'C:\\Users\\example\\AppData\\Local\\Temp/';
-        $file = 'C:\\Users\\example\\AppData\\Local\\Temp\\cache-test.tmp';
-
-        $cache = Cache::fromJSON([], $root);
-        $cache->classFilePath(self::class, $file);
-
-        self::assertSame(
-            str_replace(['\\', '/'], DIRECTORY_SEPARATOR, $file),
-            $cache->getClassAbsoluteFilePath(self::class),
-        );
-    }
-
-    #[Test]
-    public function legacyClassFilterOutcomeEntriesAreMigrated(): void
-    {
-        $serializedFilter = 'O:8:"stdClass":0:{}';
-        $filterKeyHash    = md5($serializedFilter);
-
-        $cache = Cache::fromJSON([
-            'classFilterOutcome' => [
-                md5('WyriHaximus\\Foo_=_' . $serializedFilter) => [
-                    'class' => 'WyriHaximus\\Foo',
-                    'filterKey' => $serializedFilter,
-                    'outcome' => true,
-                ],
-            ],
-        ], '');
-
-        self::assertTrue($cache->getClassFilterOutcome('WyriHaximus\\Foo', $filterKeyHash));
+        self::assertSame([self::class => ['src' . DIRECTORY_SEPARATOR . 'Foo.php' => 'hash']], $cache->jsonSerialize()['classFiles']);
     }
 
     #[Test]
@@ -375,44 +356,6 @@ final class CacheTest extends TestCase
 
         self::assertSame([], $cache->getCollectedItems('wyrihaximus/broadcast', 'WyriHaximus\\Foo', Collector::class));
         self::assertTrue($cache->hasCollectedItems('wyrihaximus/broadcast', 'WyriHaximus\\Foo', Collector::class));
-    }
-
-    #[Test]
-    public function fromJSONSkipsInvalidClassFilterOutcomeEntries(): void
-    {
-        $validBoolKey = md5('WyriHaximus\\Bool_=_filter');
-        $legacyKey    = md5('WyriHaximus\\Legacy_=_legacy-filter');
-
-        $cache = Cache::fromJSON([
-            'classFilterOutcome' => [
-                0 => true,
-                $validBoolKey => true,
-                'invalid-string' => 'nope',
-                'invalid-missing-outcome' => ['class' => 'WyriHaximus\\Foo'],
-                'invalid-missing-class' => ['outcome' => true],
-                'invalid-outcome-type' => [
-                    'class' => 'WyriHaximus\\Foo',
-                    'outcome' => 'yes',
-                ],
-                'invalid-class-type' => [
-                    'class' => 123,
-                    'outcome' => true,
-                ],
-                $legacyKey => [
-                    'class' => 'WyriHaximus\\Legacy',
-                    'outcome' => false,
-                ],
-            ],
-            'installedJsonHash' => 123,
-        ], '');
-
-        self::assertTrue($cache->getClassFilterOutcome('WyriHaximus\\Bool', 'filter'));
-
-        $serialized = $cache->jsonSerialize();
-        self::assertIsArray($serialized['classFilterOutcome']);
-        self::assertFalse($serialized['classFilterOutcome'][$legacyKey]);
-        self::assertNull($cache->getClassFilterOutcome('WyriHaximus\\Missing', 'filter'));
-        self::assertSame('', $serialized['installedJsonHash']);
     }
 
     #[Test]
@@ -507,45 +450,6 @@ final class CacheTest extends TestCase
     }
 
     #[Test]
-    public function fileHashMatchesWhenFileMissingOrHashDiffers(): void
-    {
-        $file = tempnam(sys_get_temp_dir(), 'cache-hash-');
-        self::assertNotFalse($file);
-        file_put_contents($file, 'contents');
-
-        $root         = dirname($file) . DIRECTORY_SEPARATOR;
-        $relativePath = str_replace($root, '', $file);
-        $cache        = Cache::fromJSON([
-            'fileHashes' => [$relativePath => 'not-the-real-hash'],
-        ], $root);
-
-        self::assertFalse($cache->fileHashMatches($file));
-
-        $missing = $file . '-gone';
-        self::assertFalse($cache->fileHashMatches($missing));
-
-        $unknown = tempnam(sys_get_temp_dir(), 'cache-unknown-');
-        self::assertNotFalse($unknown);
-        file_put_contents($unknown, 'other');
-        self::assertFalse($cache->fileHashMatches($unknown));
-
-        unlink($file);
-        unlink($unknown);
-    }
-
-    #[Test]
-    public function getClassAbsoluteFilePathReturnsNullWhenMissing(): void
-    {
-        $cache = Cache::fromJSON([], '/tmp/');
-
-        self::assertNull($cache->getClassAbsoluteFilePath(self::class));
-
-        $cache->classFilePath(self::class, '');
-        self::assertSame([], $cache->jsonSerialize()['classFilePaths']);
-        self::assertNull($cache->getClassAbsoluteFilePath(self::class));
-    }
-
-    #[Test]
     public function collectedItemsMissingCollectorReturnsNullAndFalse(): void
     {
         $cache = Cache::fromJSON([], '');
@@ -558,31 +462,36 @@ final class CacheTest extends TestCase
     }
 
     #[Test]
-    public function relativePathOutsideRootKeepsOriginalPath(): void
+    public function classFilesOutsideTheProjectKeepTheirPath(): void
     {
-        $outside = tempnam(sys_get_temp_dir(), 'cache-outside-');
-        self::assertNotFalse($outside);
-        file_put_contents($outside, 'outside');
+        $cache = Cache::fromJSON([], '/definitely/not/the/root/');
+        $cache->classFiles(self::class, [__FILE__ => 'hash']);
 
-        $root  = '/definitely/not/the/root/';
+        self::assertSame([self::class => [__FILE__ => 'hash']], $cache->jsonSerialize()['classFiles']);
+    }
+
+    #[Test]
+    public function hasFailedReflectionUntilAFileChanges(): void
+    {
+        $root = $this->getTmpDir();
+        file_put_contents($root . 'a.php', 'a');
         $cache = Cache::fromJSON([], $root);
-        $hash  = md5_file($outside);
-        self::assertNotFalse($hash);
-        $cache->fileHash($outside, $hash);
-        $cache->classFilePath(self::class, $outside);
+        $cache->classFiles(self::class, [$root . 'a.php' => md5('a')]);
+        $cache->failedReflection(self::class);
+        $cache->classFiles(Item::class, []);
+        $cache->failedReflection(Item::class);
+        $json = $cache->jsonSerialize();
 
-        self::assertTrue($cache->fileHashMatches($outside));
-        self::assertSame([$outside => $hash], $cache->jsonSerialize()['fileHashes']);
+        $cache = Cache::fromJSON($json, $root);
+        self::assertTrue($cache->hasFailedReflection(self::class));
 
-        $serialized = $cache->jsonSerialize();
-        self::assertIsArray($serialized['classFilePaths']);
-        self::assertSame($outside, $serialized['classFilePaths'][self::class]);
-        self::assertSame(
-            str_replace(['\\', '/'], DIRECTORY_SEPARATOR, $root . $outside),
-            $cache->getClassAbsoluteFilePath(self::class),
-        );
+        file_put_contents($root . 'a.php', 'changed');
+        $cache = Cache::fromJSON($json, $root);
+        self::assertFalse($cache->hasFailedReflection(self::class));
+        self::assertTrue($cache->hasFailedReflection(Item::class), 'unknown files only depend on installed.json');
 
-        unlink($outside);
+        $cache->classFiles(self::class, [$root . 'a.php' => md5('changed')]);
+        self::assertSame([Item::class], $cache->failedReflectionClasses());
     }
 
     #[Test]
