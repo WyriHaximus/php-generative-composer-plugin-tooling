@@ -459,7 +459,8 @@ The cache is **opt-in** and **requires no changes to your plugin**. Enable it in
 }
 ```
 
-The path is relative to your project root. Add the cache file to `.gitignore`:
+The path is relative to your project root. Commit the cache file if you want to use it in CI or a `Dockerfile`, or add it
+to `.gitignore`:
 
 ```
 var/generative-plugin-cache.json
@@ -485,6 +486,11 @@ The cache is invalidated automatically when:
 
 * `vendor/composer/installed.json` changes (packages added, removed, or updated)
 * A cached source file changes (detected via md5)
+
+Installing with `--no-dev` uses the cache from an install with development packages, as long as the production packages
+are the same. It doesn't work the other way around.
+
+Items containing a path inside your project are never cached, because that path is different on every machine.
 
 On the first run with caching enabled, the cache is built as usual. Later runs on an unchanged codebase are much faster.
 

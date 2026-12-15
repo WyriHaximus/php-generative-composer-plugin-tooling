@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace WyriHaximus\Tests\Composer\GenerativePluginTooling;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use ReflectionProperty;
 use WyriHaximus\Composer\GenerativePluginTooling\Cache;
@@ -12,17 +13,21 @@ use WyriHaximus\Tests\Composer\GenerativePluginTooling\Support\FilesystemFixture
 use WyriHaximus\Tests\Composer\GenerativePluginTooling\Support\SuppressExpectedErrors;
 use WyriHaximus\TestUtilities\TestCase;
 
+use function array_map;
 use function dirname;
 use function file_put_contents;
+use function json_encode;
 use function ksort;
 use function md5;
 use function md5_file;
 use function str_replace;
+use function strtolower;
 use function sys_get_temp_dir;
 use function tempnam;
 use function unlink;
 
 use const DIRECTORY_SEPARATOR;
+use const JSON_THROW_ON_ERROR;
 
 final class CacheTest extends TestCase
 {
@@ -99,7 +104,7 @@ final class CacheTest extends TestCase
     {
         $file = tempnam(sys_get_temp_dir(), 'cache-disabled-state-');
         self::assertNotFalse($file);
-        file_put_contents($file, 'contents');
+        file_put_contents($file, self::installedJson([['name' => 'a/a', 'version' => '1.0.0']], []));
 
         $hash = md5_file($file);
         self::assertNotFalse($hash);
@@ -111,7 +116,7 @@ final class CacheTest extends TestCase
             [self::class => true],
             ['plugin/name' => [self::class => [Collector::class => ['item']]]],
             [self::class => $file],
-            $hash,
+            $this->installedJsonHash($file),
             false,
             [],
         );
@@ -334,6 +339,33 @@ final class CacheTest extends TestCase
         self::assertEquals($item, ItemSerializer::unserialize($cachedItems[0]));
     }
 
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function itemPaths(): iterable
+    {
+        yield 'a path in the project' => ['/opt/app/', '/opt/app/public/', false];
+        yield 'the project itself' => ['/opt/app/', '/opt/app', false];
+        yield 'a path in the project with other directory separators' => ['C:\\app\\', 'C:/app/public', false];
+        yield 'a path in the project with the directory separators the other way around' => ['C:/app/', 'C:\\app\\public', false];
+        yield 'a relative path' => ['/opt/app/', 'public/', true];
+        yield 'a path outside the project' => ['/opt/app/', '/usr/share/public/', true];
+        yield 'no known project root' => ['', '/opt/app/public/', true];
+    }
+
+    #[Test]
+    #[DataProvider('itemPaths')]
+    public function collectedItemsWithAPathInTheProjectAreNotCached(string $root, string $path, bool $cached): void
+    {
+        $cache    = Cache::fromJSON([], $root);
+        $portable = ItemSerializer::serialize(new Item('event', self::class, 'handle', false, false));
+        $items    = [$portable, ItemSerializer::serialize(new Item($path, self::class, 'handle', false, false))];
+
+        $cache->collectedItems('plugin/name', self::class, Collector::class, [$portable]);
+        $cache->collectedItems('plugin/name', self::class, Collector::class, $items);
+
+        self::assertSame($cached ? $items : null, $cache->getCollectedItems('plugin/name', self::class, Collector::class));
+        self::assertSame($cached, $cache->hasCollectedItems('plugin/name', self::class, Collector::class));
+    }
+
     #[Test]
     public function emptyCollectedItemsAreCached(): void
     {
@@ -386,58 +418,76 @@ final class CacheTest extends TestCase
     #[Test]
     public function installedJsonHashMatchesReturnsFalseForEmptyHash(): void
     {
-        $file = tempnam(sys_get_temp_dir(), 'cache-installed-');
-        self::assertNotFalse($file);
-        file_put_contents($file, 'installed');
+        $file = $this->getTmpDir() . 'installed.json';
+        file_put_contents($file, self::installedJson([['name' => 'a/a', 'version' => '1.0.0']], []));
 
-        $cache = Cache::fromJSON(['installedJsonHash' => ''], '');
-        self::assertFalse($cache->installedJsonHashMatches($file));
-
-        unlink($file);
+        self::assertFalse(Cache::fromJSON(['installedJsonHash' => ''], '')->installedJsonHashMatches($file));
     }
 
     #[Test]
     public function installedJsonHashMatchesReturnsFalseForMissingFile(): void
     {
         $cache = Cache::fromJSON(['installedJsonHash' => 'deadbeef'], '');
-        self::assertFalse($cache->installedJsonHashMatches(sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cache-missing-installed.json'));
+        self::assertFalse($cache->installedJsonHashMatches($this->getTmpDir() . 'missing-installed.json'));
+    }
+
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function installedJsonChanges(): iterable
+    {
+        $production = [['name' => 'a/a', 'version' => '1.0.0'], ['name' => 'c/c', 'version' => '1.0.0']];
+        $updated    = [['name' => 'a/a', 'version' => '1.0.0'], ['name' => 'c/c', 'version' => '2.0.0']];
+        $dev        = self::installedJson($production, [['name' => 'b/b', 'version' => '1.0.0']]);
+        $noDev      = self::installedJson($production);
+
+        yield 'the same dev install' => [$dev, $dev, true];
+        yield 'the same --no-dev install' => [$noDev, $noDev, true];
+        yield 'a --no-dev install using the cache of a dev install' => [$dev, $noDev, true];
+        yield 'a dev install using the cache of a --no-dev install' => [$noDev, $dev, false];
+        yield 'a dev install without dev packages using the cache of a --no-dev install' => [$noDev, self::installedJson($production, []), false];
+        yield 'an updated dev package' => [$dev, self::installedJson($production, [['name' => 'b/b', 'version' => '2.0.0']]), false];
+        yield 'an updated production package on a dev install' => [$dev, self::installedJson($updated, [['name' => 'b/b', 'version' => '1.0.0']]), false];
+        yield 'an updated production package on a --no-dev install' => [$dev, self::installedJson($updated), false];
+        yield 'a dev package that became a production package' => [$dev, self::installedJson([...$production, ['name' => 'b/b', 'version' => '1.0.0']]), false];
+        yield 'a dev package with capitals in its name' => [self::installedJson($production, [['name' => 'B/B', 'version' => '1.0.0']]), $noDev, true];
+
+        foreach (['source', 'dist'] as $key) {
+            yield 'another ' . $key . ' reference for the same version' => [
+                self::installedJson([['name' => 'a/a', 'version' => 'dev-main', $key => ['reference' => 'old']]]),
+                self::installedJson([['name' => 'a/a', 'version' => 'dev-main', $key => ['reference' => 'new']]]),
+                false,
+            ];
+        }
+
+        yield 'other metadata for the same code' => [
+            self::installedJson([['name' => 'a/a', 'version' => '1.0.0']]),
+            self::installedJson([['name' => 'a/a', 'version' => '1.0.0', 'published-time' => '2026-12-15T00:00:00+00:00']]),
+            true,
+        ];
+
+        yield 'another package with the same version' => [
+            self::installedJson([['name' => 'a/a', 'version' => '1.0.0']]),
+            self::installedJson([['name' => 'd/d', 'version' => '1.0.0']]),
+            false,
+        ];
+
+        yield 'without the dev keys it is a dev install' => ['{"packages":[]}', '{"packages":[]}', true];
+        yield 'without the dev keys it does not use the cache of a --no-dev install' => [self::installedJson([]), '{"packages":[]}', false];
+        yield 'an empty file counts as no packages' => ['', self::installedJson([], []), true];
+        yield 'an empty file does not use the cache of an install with packages' => [$dev, '', false];
     }
 
     #[Test]
-    public function installedJsonHashMatchesComparesFileHash(): void
+    #[DataProvider('installedJsonChanges')]
+    public function installedJsonHashMatchesOnTheSamePackages(string $cached, string $installed, bool $matches): void
     {
-        $file = tempnam(sys_get_temp_dir(), 'cache-installed-');
-        self::assertNotFalse($file);
-        file_put_contents($file, 'installed');
-
-        $hash = md5_file($file);
-        self::assertNotFalse($hash);
-        $cache = Cache::fromJSON(['installedJsonHash' => $hash], '');
-
-        self::assertTrue($cache->installedJsonHashMatches($file));
-
-        file_put_contents($file, 'changed');
-        self::assertFalse($cache->installedJsonHashMatches($file));
-
-        unlink($file);
-    }
-
-    #[Test]
-    public function setInstalledJsonHashUpdatesFromFile(): void
-    {
-        $file = tempnam(sys_get_temp_dir(), 'cache-installed-');
-        self::assertNotFalse($file);
-        file_put_contents($file, 'installed');
-
+        $file  = $this->getTmpDir() . 'installed.json';
         $cache = Cache::fromJSON([], '');
+
+        file_put_contents($file, $cached);
         $cache->setInstalledJsonHash($file);
+        file_put_contents($file, $installed);
 
-        $hash = md5_file($file);
-        self::assertNotFalse($hash);
-        self::assertSame($hash, $cache->jsonSerialize()['installedJsonHash']);
-        self::assertTrue($cache->installedJsonHashMatches($file));
-
-        unlink($file);
+        self::assertSame($matches, $cache->installedJsonHashMatches($file));
     }
 
     #[Test]
@@ -550,5 +600,29 @@ final class CacheTest extends TestCase
         $failedReflections = new ReflectionProperty($cache, 'failedReflections');
         self::assertSame([self::class => true, Item::class => true], $failedReflections->getValue($cache));
         self::assertTrue($cache->hasFailedReflection(Item::class));
+    }
+
+    /**
+     * @param list<array{name: string, version: string, source?: array{reference: string}, dist?: array{reference: string}, published-time?: string}> $packages
+     * @param list<array{name: string, version: string}>|false                                                                                        $devPackages False for a `--no-dev` install
+     */
+    private static function installedJson(array $packages, array|false $devPackages = false): string
+    {
+        return json_encode([
+            'packages' => [...$packages, ...($devPackages === false ? [] : $devPackages)],
+            'dev' => $devPackages !== false,
+            'dev-package-names' => array_map(static fn (array $package): string => strtolower($package['name']), $devPackages === false ? [] : $devPackages),
+        ], JSON_THROW_ON_ERROR);
+    }
+
+    private function installedJsonHash(string $file): string
+    {
+        $cache = Cache::fromJSON([], '');
+        $cache->setInstalledJsonHash($file);
+        $hash = $cache->jsonSerialize()['installedJsonHash'];
+        self::assertIsString($hash);
+        self::assertNotSame('', $hash);
+
+        return $hash;
     }
 }
