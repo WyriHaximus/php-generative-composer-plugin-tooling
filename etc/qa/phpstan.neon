@@ -8,6 +8,10 @@ parameters:
 	excludePaths:
 		- ../../tests/apps/broadcast/
 		- ../../tests/apps/broadcast-classmap/
+	# When this is on, Infection's PHPStan runs delete cache files that the next `make stan` needs
+	shipmonkDeadCode:
+		cache:
+			offloadCollectorData: false
 	ergebnis:
 		noExtends:
 			classesAllowedToBeExtended:

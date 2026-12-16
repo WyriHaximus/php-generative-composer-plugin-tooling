@@ -11,6 +11,9 @@ use WyriHaximus\Composer\GenerativePluginTooling\Cache;
 use WyriHaximus\Composer\GenerativePluginTooling\Cache\CacheFilePath;
 use WyriHaximus\Composer\GenerativePluginTooling\Cache\Store;
 use WyriHaximus\Composer\GenerativePluginTooling\FailedReflectionsStore;
+use WyriHaximus\Composer\GenerativePluginTooling\Helper\ItemSerializer;
+use WyriHaximus\Tests\Composer\GenerativePluginTooling\Collector;
+use WyriHaximus\Tests\Composer\GenerativePluginTooling\Item;
 use WyriHaximus\Tests\Composer\GenerativePluginTooling\Plugin;
 use WyriHaximus\Tests\Composer\GenerativePluginTooling\Support\SuppressExpectedErrors;
 use WyriHaximus\Tests\Composer\GenerativePluginTooling\TestIo;
@@ -22,7 +25,10 @@ use function file_put_contents;
 use function fopen;
 use function is_dir;
 use function json_encode;
+use function md5;
 use function mkdir;
+use function realpath;
+use function symlink;
 use function unlink;
 
 use const DIRECTORY_SEPARATOR;
@@ -50,7 +56,7 @@ final class StoreTest extends TestCase
     }
 
     #[Test]
-    public function constructLoadsDevCacheAndFailedReflectionsOnNoDev(): void
+    public function constructLoadsDevCacheOnNoDev(): void
     {
         $vendorDir         = $this->vendorDir();
         $installedJsonPath = $vendorDir . 'composer' . DIRECTORY_SEPARATOR . 'installed.json';
@@ -68,7 +74,28 @@ final class StoreTest extends TestCase
         Store::setUp($cacheFilePath, $vendorDir);
 
         self::assertTrue(Store::cache()->hasFailedReflection(Plugin::class));
-        self::assertTrue(FailedReflectionsStore::has(Plugin::class));
+    }
+
+    #[Test]
+    public function constructResolvesSymlinksInTheProjectRoot(): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            self::markTestSkipped('The temporary directory already is another spelling of the real path on Windows');
+        }
+
+        $project = $this->getTmpDir() . 'project';
+        $link    = $this->getTmpDir() . 'link';
+        mkdir($project);
+        symlink($project, $link);
+
+        $file = realpath($project) . DIRECTORY_SEPARATOR . 'class.php';
+        file_put_contents($file, 'contents');
+        Store::setUp(new CacheFilePath($link . DIRECTORY_SEPARATOR, 'cache.json'), $link . DIRECTORY_SEPARATOR . 'vendor');
+        Store::cache()->classFiles(Plugin::class, [$file => md5('contents')]);
+        Store::cache()->collectedItems('plugin/name', Plugin::class, Collector::class, [ItemSerializer::serialize(new Item($file, Plugin::class, 'method', false, false))]);
+
+        self::assertSame([Plugin::class => ['class.php' => md5('contents')]], Store::cache()->jsonSerialize()['classFiles']);
+        self::assertFalse(Store::cache()->hasCollectedItems('plugin/name', Plugin::class, Collector::class));
     }
 
     #[Test]
@@ -82,18 +109,17 @@ final class StoreTest extends TestCase
         $this->writeCacheFile($cacheFilePath, [
             'installedJsonHash' => 'not-the-real-hash',
             'failedReflections' => [Plugin::class],
-            'fileHashes' => ['a.php' => 'hash'],
+            'classFiles' => [Plugin::class => ['a.php' => 'hash']],
         ]);
 
         Store::setUp($cacheFilePath, $vendorDir);
 
         self::assertFalse(Store::cache()->hasFailedReflection(Plugin::class));
         self::assertSame([
-            'classFilePaths' => [],
+            'classFiles' => [],
             'classFilterOutcome' => [],
             'collectedItems' => [],
             'failedReflections' => [],
-            'fileHashes' => [],
             'installedJsonHash' => '',
         ], Store::cache()->jsonSerialize());
     }
@@ -106,7 +132,7 @@ final class StoreTest extends TestCase
 
         Store::setUp($cacheFilePath, $this->vendorDir());
 
-        self::assertSame([], Store::cache()->jsonSerialize()['fileHashes']);
+        self::assertSame([], Store::cache()->jsonSerialize()['classFiles']);
     }
 
     #[Test]
@@ -232,9 +258,8 @@ final class StoreTest extends TestCase
         file_put_contents((string) $cacheFilePath, (string) json_encode([
             'installedJsonHash' => '',
             'failedReflections' => [],
-            'fileHashes' => [],
+            'classFiles' => [],
             'classFilterOutcome' => [],
-            'classFilePaths' => [],
             'collectedItems' => [],
             ...$payload,
         ]));

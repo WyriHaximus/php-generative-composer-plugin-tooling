@@ -10,6 +10,7 @@ use Composer\Package\RootPackage;
 use Composer\Script\Event;
 use Composer\Script\ScriptEvents;
 use PHPUnit\Framework\Attributes\Before;
+use PHPUnit\Framework\Attributes\DoesNotPerformAssertions;
 use PHPUnit\Framework\Attributes\Test;
 use ReflectionProperty;
 use WyriHaximus\Composer\GenerativePluginTooling\Cache\Store;
@@ -51,10 +52,9 @@ final class CacheTest extends TestCase
     }
 
     #[Test]
+    #[DoesNotPerformAssertions]
     public function pluginLifecycleMethodsDoNothing(): void
     {
-        self::expectNotToPerformAssertions();
-
         $plugin   = new Cache();
         $composer = new Composer();
         $io       = new TestIo();

@@ -14,6 +14,7 @@ use Composer\Package\PackageInterface;
 use Composer\Package\RootPackageInterface;
 use FilesystemIterator;
 use GlobIterator;
+use ReflectionClass as NativeReflectionClass;
 use Roave\BetterReflection\Reflection\ReflectionClass;
 use Roave\BetterReflection\Reflector\DefaultReflector;
 use Roave\BetterReflection\Reflector\Exception\IdentifierNotFound;
@@ -29,14 +30,17 @@ use WyriHaximus\Lister;
 use function array_filter;
 use function array_key_exists;
 use function array_map;
+use function array_pop;
 use function array_values;
 use function assert;
 use function chr;
+use function class_exists;
 use function count;
 use function dirname;
 use function file_exists;
 use function file_get_contents;
 use function file_put_contents;
+use function interface_exists;
 use function is_array;
 use function is_dir;
 use function is_file;
@@ -44,7 +48,6 @@ use function is_string;
 use function json_decode;
 use function json_encode;
 use function md5;
-use function md5_file;
 use function microtime;
 use function mkdir;
 use function preg_match;
@@ -107,10 +110,8 @@ final class GenerativePluginExecutioner
 
         unset($unfilteredPackages);
 
-        $items           = [];
-        $needsReflection = [];
-        foreach (self::listClassNamesInPackages($vendorDir, ...$packages) as $className) {
-            /** @var class-string $className */
+        $items = [];
+        foreach (self::listClassNamesInPackages($vendorDir, ...$packages) as $path => $className) {
             $cachedItems = self::tryResolveFromCache($plugin, $className, $classFilterKeyHashes, $collectors);
             if ($cachedItems === false) {
                 continue;
@@ -121,12 +122,8 @@ final class GenerativePluginExecutioner
                 continue;
             }
 
-            $needsReflection[] = $className;
-        }
-
-        foreach ($needsReflection as $className) {
-            /** @var class-string $className */
-            $class = self::reflectClass($plugin, $io, $vendorDir, $className);
+            $inVendor = str_starts_with($path, self::normalizePath($vendorDir) . DIRECTORY_SEPARATOR);
+            $class    = self::reflectClass($plugin, $io, $vendorDir, $className, $inVendor);
             if (! $class instanceof ReflectionClass) {
                 continue;
             }
@@ -203,7 +200,7 @@ final class GenerativePluginExecutioner
     /**
      * @param non-empty-string $vendorDir
      *
-     * @return iterable<class-string>
+     * @return iterable<non-empty-string, class-string> Keyed by the autoload path they're found in
      */
     private static function listClassNamesInPackages(string $vendorDir, PackageInterface ...$packages): iterable
     {
@@ -215,7 +212,7 @@ final class GenerativePluginExecutioner
                         continue;
                     }
 
-                    yield $class;
+                    yield $path => $class;
                 }
             }
         }
@@ -298,7 +295,7 @@ final class GenerativePluginExecutioner
      * @param non-empty-string $vendorDir
      * @param class-string     $class
      */
-    private static function reflectClass(GenerativePlugin $plugin, IOInterface $io, string $vendorDir, string $class): ReflectionClass|null
+    private static function reflectClass(GenerativePlugin $plugin, IOInterface $io, string $vendorDir, string $class, bool $inVendor): ReflectionClass|null
     {
         if (FailedReflectionsStore::has($class)) {
             return null;
@@ -314,25 +311,31 @@ final class GenerativePluginExecutioner
             return ReflectionsStore::get($class);
         }
 
+        $reflector = self::createClassReflector($vendorDir);
         try {
-            $reflection = (static function (ReflectionClass $reflectionClass): ReflectionClass {
-                /**
-                 * Unit tests will fail if this line isn't here, getMethods will also do the trick
-                 * Assuming any actual class properties reading will trigger it to be loaded
-                 * Which will unit tests cause to succeed and not complain about
-                 * WyriHaximus\Broadcast\Generated\AbstractListenerProvider not being found
-                 */
-                $reflectionClass->getInterfaces();
-
-                return $reflectionClass;
-            })(self::createClassReflector($vendorDir)->reflectClass($class));
+            $reflection = $reflector->reflectClass($class);
+            /**
+             * Unit tests will fail if this line isn't here, getMethods will also do the trick
+             * Assuming any actual class properties reading will trigger it to be loaded
+             * Which will unit tests cause to succeed and not complain about
+             * WyriHaximus\Broadcast\Generated\AbstractListenerProvider not being found
+             */
+            $reflection->getInterfaces();
             ReflectionsStore::add($class, $reflection);
-            self::rememberClassFile($class, $reflection->getFileName() ?? '');
+            Store::cache()->classFiles($class, self::classFiles($reflector, $reflection, $inVendor));
 
             return $reflection;
         } catch (IdentifierNotFound $identifierNotFound) {
             FailedReflectionsStore::add($class);
-            Store::cache()->failedReflection($class);
+
+            // Finding out that a class is missing is slow, so only do that again when it can have been added since. Vendor only
+            // changes together with installed.json, and PHP and Composer don't change at all.
+            $missing = $identifierNotFound->getIdentifier()->getName();
+            $files   = $missing !== $class && self::isPartOfPHPOrComposer($missing) ? self::classFiles($reflector, $reflector->reflectClass($class), $inVendor) : [];
+            Store::cache()->classFiles($class, $files);
+            if ($inVendor || $files !== []) {
+                Store::cache()->failedReflection($class);
+            }
 
             $io->write(sprintf(
                 '<error>' . $plugin::name() . ':</error> ' . $plugin::log(LogStages::Error),
@@ -464,7 +467,7 @@ final class GenerativePluginExecutioner
 
         try {
             $reflector = new DefaultReflector(
-                (new MakeLocatorForComposerJsonAndInstalledJson())(dirname($vendorDir), ASTLocatorStore::ASTLocator()),
+                new MakeLocatorForComposerJsonAndInstalledJson()(dirname($vendorDir), ASTLocatorStore::ASTLocator()),
             );
         } finally {
             if ($originalContent !== null) {
@@ -522,8 +525,7 @@ final class GenerativePluginExecutioner
             return false;
         }
 
-        $fileName = Store::cache()->getClassAbsoluteFilePath($className);
-        if ($fileName === null || ! Store::cache()->fileHashMatches($fileName)) {
+        if (! Store::cache()->classFilesMatch($className)) {
             return null;
         }
 
@@ -574,15 +576,13 @@ final class GenerativePluginExecutioner
 
     private static function classFilterOutcome(ReflectionClass $class, ClassFilter $classFilter, string $filterKeyHash): bool
     {
-        $fileName      = $class->getFileName();
         $cachedOutcome = Store::cache()->getClassFilterOutcome($class->getName(), $filterKeyHash);
-        if ($cachedOutcome !== null && $fileName !== null && Store::cache()->fileHashMatches($fileName)) {
+        if ($cachedOutcome !== null) {
             return $cachedOutcome;
         }
 
         $classFilterOutcome = $classFilter($class);
         Store::cache()->classFilterOutcome($class->getName(), $filterKeyHash, $classFilterOutcome);
-        self::rememberClassFile($class->getName(), $fileName ?? '');
 
         return $classFilterOutcome;
     }
@@ -599,22 +599,49 @@ final class GenerativePluginExecutioner
         }
 
         Store::cache()->collectedItems($plugin::name(), $class->getName(), $collector::class, $serializedItems);
-        self::rememberClassFile($class->getName(), $class->getFileName() ?? '');
     }
 
-    /** @param class-string $class */
-    private static function rememberClassFile(string $class, string $fileName): void
+    /**
+     * The files with the class itself, its parents, interfaces, and traits. Hashes what got reflected and not what is on
+     * disk by now, because generative plugins change files while composer runs.
+     *
+     * @return array<string, string> Empty when one of those can't be used, and can be fixed in the project at any time
+     */
+    private static function classFiles(DefaultReflector $reflector, ReflectionClass $class, bool $inVendor): array
     {
-        if ($fileName === '') {
-            return;
+        if (! Store::isEnabled()) {
+            return [];
         }
 
-        $hash = md5_file($fileName);
-        if ($hash === false) {
-            return;
+        $files = $seen = [];
+        $queue = [$class];
+        while ($queue !== []) {
+            $current = array_pop($queue);
+            /** @phpstan-ignore method.internalClass */
+            $files[(string) $current->getFileName()] = md5($current->getLocatedSource()->getSource());
+            try {
+                foreach ([$current->getParentClassName(), ...$current->getTraitClassNames(), ...$current->getInterfaceClassNames()] as $name) {
+                    if ($name === null || array_key_exists($name, $seen) || self::isPartOfPHPOrComposer($name)) {
+                        continue;
+                    }
+
+                    $seen[$name] = true;
+                    $queue[]     = $reflector->reflectClass($name);
+                }
+            } catch (RuntimeException) { // Missing, unreadable, or not valid PHP
+                if (! $inVendor) {
+                    return [];
+                }
+            }
         }
 
-        Store::cache()->fileHash($fileName, $hash);
-        Store::cache()->classFilePath($class, $fileName);
+        return $files;
+    }
+
+    /** These can't be added to a project. PHP's classes have no file, and autoloadablePackages() skips composer/composer. */
+    private static function isPartOfPHPOrComposer(string $class): bool
+    {
+        return str_starts_with($class, 'Composer\\')
+            || ((class_exists($class, false) || interface_exists($class, false)) && new NativeReflectionClass($class)->isInternal());
     }
 }

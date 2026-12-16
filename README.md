@@ -8,7 +8,7 @@ Tooling for creating generative Composer Plugins
 [![License](https://poser.pugx.org/wyrihaximus/generative-composer-plugin-tooling/license.png)](https://packagist.org/packages/wyrihaximus/generative-composer-plugin-tooling)
 
 The main goal of this package is to take the repetitive annoying parts composer plugins that generate code out of hands.
-And make it so you can focus on the details. The usage example below is based on
+And make it so you can focus on the details. The usage example below comes from
 [`wyrihaximus/broadcast`](https://github.com/wyrihaximus/php-broadcast) as it generates a listener provider based on marker interfaces:
 
 We start with setting up our package to be a composer plugin and how composer can call the plugin:
@@ -84,16 +84,16 @@ final class Installer implements PluginInterface, EventSubscriberInterface
 ```
 
 The plugin itself has two static and 3 non-static methods. The two static methods are purely for the name of the
-package and provide a list of logging messages, where `%s` and `%d` are used for some information about what is
+package and provide a list of logging messages, where `%s` and `%d` hold some information about what is
 happening for how long and how many.
 
 The non-static methods are where most of the magic happens. `filters` returns a list of class and package filters used
 to figure out which packages to search for which classes.
 
-`collectors` returns the collector or collectors used to figure out which classes to turn into `Item`'s to be passed
+`collectors` returns the collector or collectors used to figure out which classes to turn into `Item`'s that go
 into `compile`.
 
-Where `compile` takes a path and a list of `Item`'s and is meant to generate classes from the items it gets and write
+Where `compile` takes a path and a list of `Item`'s, generates classes from the items it gets, and writes
 that to disk:
 
 ```php
@@ -207,12 +207,12 @@ final readonly class Item implements ItemContract, JsonSerializable
 }
 ```
 
-The collector takes a reflection class and figures out if it can be used. The filters used by the plugin make sure we
+The collector takes a reflection class and figures out if the plugin can use it. The filters used by the plugin make sure we
 only get classes implementing a certain marker interface. From there we filter out only classes that have methods
-with a single argument that is an object and consider that an event. If it is just
+with a single argument that is an object and consider that an event. If it's just
 `public function (ObjectA $event): void` that will be one item, but if it's
-`public function (ObjectA|ObjectB $event): void` that will be two items. One for each possible event that might be
-dispatched:
+`public function (ObjectA|ObjectB $event): void` that will be two items. One for each event you might
+dispatch:
 
 ```php
 <?php
@@ -295,7 +295,7 @@ With the following arguments:
 new ComposerJsonHasItemWithSpecificValue('wyrihaximus.broadcast.has-listeners', true)
 ```
 
-Only packages with this in their `composer.json` are considered:
+Only considers packages with this in their `composer.json`:
 
 ```json
 {
@@ -319,7 +319,7 @@ With the following arguments:
 new ComposerJsonRequiresSpecificPackage('wyrihaximus/simple-twig', PackageType::PRODUCTION)
 ```
 
-Only packages with this in their `composer.json` are considered:
+Only considers packages with this in their `composer.json`:
 
 ```json
 {
@@ -333,15 +333,15 @@ Only packages with this in their `composer.json` are considered:
 
 ### ImplementsInterface
 
-Only consider classes that implement one of the interfaces passed into the constructor.
+Only considers classes with one of the interfaces passed into the constructor.
 
 ### IsInstantiable
 
-Used to figure out if the class can be instantiated.
+Used to figure out if you can instantiate the class.
 
 ## Operator filters
 
-Sometimes you want to collect multiple types of items. Or you want have a mixed set of conditions such as:
+Sometimes you want to collect more than one type of item. Or you want to have a mixed set of conditions such as:
 
 ```php
 yield from LogicalOr::create(
@@ -356,15 +356,15 @@ yield from LogicalOr::create(
 );
 ```
 
-In this situation we want to get all classes that either implement the `Vhost` interface, or that are instantiable and
-have the `Vhost` and `Route` attributes. Operator filters accept both class and package filters, you can mix and match
+In this situation we want to get all classes that either have the `Vhost` interface, or that you can instantiate and
+that have the `Vhost` and `Route` attributes. Operator filters accept both class and package filters, you can mix and match
 them anyway you like. But as shown in the example above that return iterators, and internally they split them up in a
 operator with only the package filters in them and one with only the class filters in them. Double check
 what you are getting in the collector and compiler.
 
 ### Logical operators
 
-By default, the following self-explanatory filters are included:
+This package includes the following self-explanatory filters:
 
 * LogicalAnd
 * LogicalNot
@@ -433,7 +433,7 @@ The following constants are available:
 * `LATE`
 * `LAST`
 
-Two additional constants are available that should be used with more care and as little as possible. They run
+Two extra constants are available, use them with more care and as little as possible. They run
 before and after everything else. Broadcast does this as it has to pick up any generated code from others that might
 have generated listeners.
 
@@ -442,8 +442,8 @@ have generated listeners.
 
 # Cache
 
-Generative plugins scan and reflect a lot of code on every `composer dump-autoload`. That work is repeated even when
-nothing changed. This package ships a transparent cache that speeds up subsequent runs.
+Generative plugins scan and reflect a lot of code on every `composer dump-autoload`. That work repeats even when
+nothing changed. This package ships a transparent cache that speeds up later runs.
 
 The cache is **opt-in** and **requires no changes to your plugin**. Enable it in the root package's `composer.json`:
 
@@ -471,39 +471,42 @@ var/generative-plugin-cache.json
 This package registers its own Composer plugin (`WyriHaximus\Composer\GenerativePluginTooling\Composer\Cache`). On
 `pre-autoload-dump` it loads the cache before your generative plugin runs, and saves it afterwards.
 
-When the cache is enabled, `GenerativePluginExecutioner` reuses cached data where possible:
+With the cache enabled, `GenerativePluginExecutioner` reuses cached data where possible:
 
 * **File hashes**: skip work for unchanged source files
 * **Class filter outcomes**: skip re-running filters when a class file has not changed
-* **Failed reflections**: skip re-reflecting classes that failed before
+* **Missing dependencies**: skip classes it couldn't reflect before, unless what they miss can be there by now
 * **Collected items**: skip re-running collectors when a class file has not changed
 
 When the cache is not configured, everything behaves as before with no overhead.
 
 ## Invalidation
 
-The cache is invalidated automatically when:
+The cache invalidates itself when:
 
 * `vendor/composer/installed.json` changes (packages added, removed, or updated)
-* A cached source file changes (detected via md5)
+* A class changes, or one of its parents, interfaces, or traits (detected via md5)
+
+Other files your filters and collectors depend on aren't tracked. For example, when an attribute uses a constant from
+another class, changing only that constant doesn't change the cached results. Delete the cache file in that case.
 
 Installing with `--no-dev` uses the cache from an install with development packages, as long as the production packages
 are the same. It doesn't work the other way around.
 
 Items containing a path inside your project are never cached, because that path is different on every machine.
 
-On the first run with caching enabled, the cache is built as usual. Later runs on an unchanged codebase are much faster.
+The first run with caching enabled builds the cache. Later runs on an unchanged codebase are much faster.
 
-# Todo
+# To do
 
 - [X] Port boring bits from [`wyrihaximus/broadcast`](https://github.com/wyrihaximus/php-broadcast) for use in other packages
-- [X] ~~Build-in autoloader (sadly)~~ (removed 🎉)
-- [X] No userland functions anywhere (can't do that due to composer autoloader)
+- [X] ~~Build-in class loader (sadly)~~ (removed 🎉)
+- [X] No custom functions anywhere (can't do that due to the class loader from composer)
 - [X] Helper to render twig files and write them out
 - [X] Helper to write files
 - [X] Helper empty directories (I put all my generated files in `src/Generated`)
 - [X] Helper that provides pre-defined priority constants
-- [X] Parent directories for written files are created automatically when they don't exist yet
+- [X] Creates parent directories for written files when they don't exist yet
 - [X] Support filtering on the attributes a class has
 - [ ] Support filtering on the attributes a method in a has
 - [X] Operator filters

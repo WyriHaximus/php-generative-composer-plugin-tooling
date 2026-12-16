@@ -37,7 +37,7 @@ final class UnreadableStreamWrapper
         return [
             'dev' => 0,
             'ino' => 0,
-            'mode' => 0100644,
+            'mode' => 0100000, // A file without any permissions
             'nlink' => 1,
             'uid' => 0,
             'gid' => 0,

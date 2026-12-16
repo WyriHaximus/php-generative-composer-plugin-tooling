@@ -35,7 +35,6 @@ use WyriHaximus\Composer\GenerativePluginTooling\Item as ItemContract;
 use WyriHaximus\Composer\GenerativePluginTooling\PackageFilter;
 use WyriHaximus\Composer\GenerativePluginTooling\ReflectionsStore;
 use WyriHaximus\Tests\Composer\GenerativePluginTooling\Support\FilesystemFixtures;
-use WyriHaximus\Tests\Composer\GenerativePluginTooling\Support\SuppressExpectedErrors;
 use WyriHaximus\TestUtilities\TestCase;
 
 use function array_keys;
@@ -52,7 +51,6 @@ use function iterator_to_array;
 use function json_decode;
 use function json_encode;
 use function md5;
-use function md5_file;
 use function mkdir;
 use function serialize;
 use function unlink;
@@ -225,9 +223,7 @@ final class GenerativePluginExecutionerTest extends TestCase
         GenerativePluginExecutioner::execute($composer, $io, $plugin);
         Store::store($io);
 
-        $className = Listener::class;
-        $fileName  = Store::cache()->getClassAbsoluteFilePath($className);
-        self::assertNotNull($fileName);
+        self::assertTrue(Store::cache()->classFilesMatch(Listener::class));
 
         $filterOutcomes = new ReflectionProperty(Store::cache(), 'classFilterOutcome');
         $filterOutcomes->setValue(Store::cache(), []);
@@ -647,16 +643,16 @@ final class GenerativePluginExecutionerTest extends TestCase
         $plugin    = new Plugin();
 
         FailedReflectionsStore::add(Listener::class);
-        self::assertNull($this->invoke('reflectClass', $plugin, $io, $vendorDir, Listener::class));
+        self::assertNull($this->invoke('reflectClass', $plugin, $io, $vendorDir, Listener::class, false));
 
         FailedReflectionsStore::reset();
         Store::cache()->failedReflection(Event::class);
-        self::assertNull($this->invoke('reflectClass', $plugin, $io, $vendorDir, Event::class));
+        self::assertNull($this->invoke('reflectClass', $plugin, $io, $vendorDir, Event::class, false));
         self::assertTrue(FailedReflectionsStore::has(Event::class));
 
         $reflection = ReflectionClass::createFromName(Plugin::class);
         ReflectionsStore::add(Plugin::class, $reflection);
-        self::assertSame($reflection, $this->invoke('reflectClass', $plugin, $io, $vendorDir, Plugin::class));
+        self::assertSame($reflection, $this->invoke('reflectClass', $plugin, $io, $vendorDir, Plugin::class, false));
     }
 
     #[Test]
@@ -669,9 +665,7 @@ final class GenerativePluginExecutionerTest extends TestCase
         Store::store($io);
 
         $className = Listener::class;
-        $fileName  = Store::cache()->getClassAbsoluteFilePath($className);
-        self::assertNotNull($fileName);
-        self::assertTrue(Store::cache()->fileHashMatches($fileName));
+        self::assertTrue(Store::cache()->classFilesMatch($className));
 
         $filterOutcomes = new ReflectionProperty(Store::cache(), 'classFilterOutcome');
         $filterOutcomes->setValue(Store::cache(), []);
@@ -724,7 +718,7 @@ final class GenerativePluginExecutionerTest extends TestCase
     }
 
     #[Test]
-    public function classFilterOutcomeReturnsCachedOutcomeWhenFileHashMatches(): void
+    public function classFilterOutcomeReturnsCachedOutcome(): void
     {
         $composer = $this->createComposer('broadcast', withCache: true);
         $plugin   = new Plugin();
@@ -735,30 +729,9 @@ final class GenerativePluginExecutionerTest extends TestCase
         $filter     = new IsInstantiable();
         $filterHash = md5(serialize($filter));
 
-        Store::cache()->classFilterOutcome($class->getName(), $filterHash, true);
-        $fileName = $class->getFileName();
-        self::assertNotNull($fileName);
-        $hash = md5_file($fileName);
-        self::assertNotFalse($hash);
-        Store::cache()->fileHash($fileName, $hash);
-
-        self::assertTrue($this->invoke('classFilterOutcome', $class, $filter, $filterHash));
-    }
-
-    #[Test]
-    public function rememberClassFileIgnoresEmptyAndUnhashablePaths(): void
-    {
-        $this->createComposer('broadcast', withCache: true);
-
-        $classFilePaths = new ReflectionProperty(Store::cache(), 'classFilePaths');
-        $classFilePaths->setValue(Store::cache(), []);
-
-        SuppressExpectedErrors::during(function (): void {
-            $this->invoke('rememberClassFile', Listener::class, '');
-            $this->invoke('rememberClassFile', Listener::class, $this->getTmpDir() . DIRECTORY_SEPARATOR . 'missing.php');
-        });
-
-        self::assertSame([], $classFilePaths->getValue(Store::cache()));
+        // Not the real outcome, so it can only come from the cache
+        Store::cache()->classFilterOutcome($class->getName(), $filterHash, false);
+        self::assertFalse($this->invoke('classFilterOutcome', $class, $filter, $filterHash));
     }
 
     /** @return list<PackageInterface> */

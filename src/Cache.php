@@ -15,10 +15,10 @@ use function array_keys;
 use function base64_decode;
 use function file_exists;
 use function file_get_contents;
-use function implode;
 use function in_array;
 use function is_array;
-use function is_bool;
+use function is_file;
+use function is_readable;
 use function is_string;
 use function json_decode;
 use function ksort;
@@ -38,56 +38,32 @@ use const DIRECTORY_SEPARATOR;
 final class Cache implements JsonSerializable
 {
     /**
-     * @param array<string, string>                                           $fileHashes
-     * @param array<string, bool>                                             $classFilterOutcome
+     * @param array<class-string, array<string, string>>                      $classFiles
+     * @param array<string, array<string, bool>>                              $classFilterOutcome
      * @param array<class-string, true>                                       $failedReflections
      * @param array<string, array<string, array<string, array<int, string>>>> $collectedItems
-     * @param array<class-string, string>                                     $classFilePaths
-     * @param array<string, bool>                                             $fileHashMatchMemo
+     * @param array<string, string|false>                                     $currentFileHashes
      */
     public function __construct(
         private readonly string $root,
-        private array $fileHashes,
+        private array $classFiles,
         private array $classFilterOutcome,
         private array $failedReflections,
         private array $collectedItems,
-        private array $classFilePaths,
         private string $installedJsonHash,
         private readonly bool $enabled,
-        private array $fileHashMatchMemo,
+        private array $currentFileHashes,
     ) {
     }
 
     /** @param array<mixed> $json */
     public static function fromJSON(array $json, string $root): self
     {
-        /** @var array<string, string> $fileHashes */
-        $fileHashes = $json['fileHashes'] ?? [];
+        /** @var array<class-string, array<string, string>> $classFiles */
+        $classFiles = $json['classFiles'] ?? [];
 
-        /** @var array<string, bool> $classFilterOutcome */
-        $classFilterOutcome = [];
-        /** @var array<mixed> $rawClassFilterOutcome */
-        $rawClassFilterOutcome = $json['classFilterOutcome'] ?? [];
-        foreach ($rawClassFilterOutcome as $key => $entry) {
-            if (! is_string($key)) {
-                continue;
-            }
-
-            if (is_bool($entry)) {
-                $classFilterOutcome[$key] = $entry;
-                continue;
-            }
-
-            if (! is_array($entry) || ! is_bool($entry['outcome'] ?? null) || ! is_string($entry['class'] ?? null)) {
-                continue;
-            }
-
-            if (is_string($entry['filterKey'] ?? null)) {
-                $key = self::classFilterOutcomeKey($entry['class'], md5($entry['filterKey']));
-            }
-
-            $classFilterOutcome[$key] = $entry['outcome'];
-        }
+        /** @var array<string, array<string, bool>> $classFilterOutcome */
+        $classFilterOutcome = $json['classFilterOutcome'] ?? [];
 
         /** @var list<class-string> $failedReflectionClassNames */
         $failedReflectionClassNames = $json['failedReflections'] ?? [];
@@ -98,17 +74,14 @@ final class Cache implements JsonSerializable
         /** @var array<string, array<string, array<string, array<int, string>>>> $collectedItems */
         $collectedItems = $json['collectedItems'] ?? [];
 
-        /** @var array<class-string, string> $classFilePaths */
-        $classFilePaths = $json['classFilePaths'] ?? [];
-
         $installedJsonHash = is_string($json['installedJsonHash'] ?? null) ? $json['installedJsonHash'] : '';
 
-        return new self($root, $fileHashes, $classFilterOutcome, $failedReflections, $collectedItems, $classFilePaths, $installedJsonHash, true, []);
+        return new self($root, $classFiles, $classFilterOutcome, $failedReflections, $collectedItems, $installedJsonHash, true, []);
     }
 
     public static function disabled(): self
     {
-        return new self('', [], [], [], [], [], '', false, []);
+        return new self('', [], [], [], [], '', false, []);
     }
 
     /** @phpstan-ignore shipmonk.deadMethod */
@@ -165,39 +138,59 @@ final class Cache implements JsonSerializable
         return md5(serialize($production)) . ($installed['dev'] ?? true ? md5(serialize($dev)) : '');
     }
 
-    public function fileHash(string $filePath, string $hash): void
+    /**
+     * Remembers which files the results for a class come from, and forgets the results that came from other contents. No
+     * files means they're unknown, the results are only good for this run then.
+     *
+     * @param class-string          $class
+     * @param array<string, string> $files Path to the hash of the contents that were used
+     */
+    public function classFiles(string $class, array $files): void
     {
         if (! $this->enabled) {
             return;
         }
 
-        $this->fileHashes[$this->relativePath($filePath)] = $hash;
-        $this->fileHashMatchMemo[$filePath]               = true;
+        $relativeFiles = [];
+        foreach ($files as $filePath => $hash) {
+            $relativeFiles[$this->relativePath($filePath)] = $hash;
+        }
+
+        ksort($relativeFiles);
+        $this->currentFileHashes = [...$this->currentFileHashes, ...$relativeFiles];
+        if ($relativeFiles !== [] && $relativeFiles === ($this->classFiles[$class] ?? [])) {
+            return;
+        }
+
+        $this->classFiles[$class] = $relativeFiles;
+        unset($this->classFilterOutcome[$class], $this->failedReflections[$class]);
+        foreach (array_keys($this->collectedItems) as $plugin) {
+            unset($this->collectedItems[$plugin][$class]);
+        }
     }
 
-    public function fileHashMatches(string $filePath): bool
+    /** @param class-string $class */
+    public function classFilesMatch(string $class): bool
     {
-        if (! $this->enabled || ! file_exists($filePath)) {
+        if (! $this->enabled) {
             return false;
         }
 
-        if (array_key_exists($filePath, $this->fileHashMatchMemo)) {
-            return $this->fileHashMatchMemo[$filePath];
+        $files = $this->classFiles[$class] ?? [];
+        foreach ($files as $relativePath => $hash) {
+            $filePath                                 = $this->normalizePath($this->root . $relativePath);
+            $this->currentFileHashes[$relativePath] ??= is_file($filePath) && is_readable($filePath) ? md5_file($filePath) : false;
+            if ($this->currentFileHashes[$relativePath] !== $hash) {
+                return false;
+            }
         }
 
-        $relativePath = $this->relativePath($filePath);
-        if (! array_key_exists($relativePath, $this->fileHashes)) {
-            return $this->fileHashMatchMemo[$filePath] = false;
-        }
-
-        return $this->fileHashMatchMemo[$filePath] = $this->fileHashes[$relativePath] === md5_file($filePath);
+        return $files !== [];
     }
 
     public function getClassFilterOutcome(string $class, string $filterKeyHash): bool|null
     {
-        return $this->enabled
-            ? ($this->classFilterOutcome[self::classFilterOutcomeKey($class, $filterKeyHash)] ?? null)
-            : null;
+        return $this->enabled ? ($this->classFilterOutcome[$class][$filterKeyHash] ?? null) : null;
     }
 
     public function classFilterOutcome(string $class, string $filterKeyHash, bool $outcome): void
@@ -206,12 +199,7 @@ final class Cache implements JsonSerializable
             return;
         }
 
-        $this->classFilterOutcome[self::classFilterOutcomeKey($class, $filterKeyHash)] = $outcome;
-    }
-
-    private static function classFilterOutcomeKey(string $class, string $filterKeyHash): string
-    {
-        return md5(implode('_=_', [$class, $filterKeyHash]));
+        $this->classFilterOutcome[$class][$filterKeyHash] = $outcome;
     }
 
     /** @param class-string $class */
@@ -231,32 +219,7 @@ final class Cache implements JsonSerializable
             return false;
         }
 
-        return array_key_exists($class, $this->failedReflections);
-    }
-
-    /** @param class-string $class */
-    public function classFilePath(string $class, string $filePath): void
-    {
-        if (! $this->enabled || $filePath === '') {
-            return;
-        }
-
-        $this->classFilePaths[$class] = $this->relativePath($filePath);
-    }
-
-    /** @param class-string $class */
-    public function getClassAbsoluteFilePath(string $class): string|null
-    {
-        if (! $this->enabled) {
-            return null;
-        }
-
-        $relativePath = $this->classFilePaths[$class] ?? null;
-        if ($relativePath === null) {
-            return null;
-        }
-
-        return $this->normalizePath($this->root !== '' ? $this->root . $relativePath : $relativePath);
+        return array_key_exists($class, $this->failedReflections) && (($this->classFiles[$class] ?? []) === [] || $this->classFilesMatch($class));
     }
 
     /**
@@ -338,9 +301,8 @@ final class Cache implements JsonSerializable
         /** @var array<string, mixed> $sorted */
         $sorted = self::ksortStringKeys([
             'installedJsonHash' => $this->installedJsonHash,
-            'fileHashes' => $this->fileHashes,
+            'classFiles' => $this->classFiles,
             'classFilterOutcome' => $this->classFilterOutcome,
-            'classFilePaths' => $this->classFilePaths,
             'failedReflections' => $this->failedReflectionClasses(),
             'collectedItems' => $this->collectedItems,
         ]);

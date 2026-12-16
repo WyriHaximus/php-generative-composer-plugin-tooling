@@ -1,15 +1,34 @@
 {
-    "classFilePaths": {
-        "WyriHaximus\\Broadcast\\Contracts\\Listener": "src\/Contracts\/Listener.php",
-        "WyriHaximus\\Broadcast\\Dummy\\AsyncListener": "src\/Dummy\/AsyncListener.php",
-        "WyriHaximus\\Broadcast\\Dummy\\Event": "src\/Dummy\/Event.php",
-        "WyriHaximus\\Broadcast\\Dummy\\Listener": "src\/Dummy\/Listener.php"
+    "classFiles": {
+        "WyriHaximus\\Broadcast\\Contracts\\Listener": {
+            "src\/Contracts\/Listener.php": "0e765132a2af6eabc6c2434ceed3a6ab"
+        },
+        "WyriHaximus\\Broadcast\\Dummy\\AsyncListener": {
+            "src\/Contracts\/Listener.php": "0e765132a2af6eabc6c2434ceed3a6ab",
+            "src\/Dummy\/AsyncListener.php": "80cce83f8a8b4bac6b04de26f96a0538"
+        },
+        "WyriHaximus\\Broadcast\\Dummy\\BrokenAsyncListener": [],
+        "WyriHaximus\\Broadcast\\Dummy\\Event": {
+            "src\/Dummy\/Event.php": "eee7243b959b042edda703bee019fb49"
+        },
+        "WyriHaximus\\Broadcast\\Dummy\\Listener": {
+            "src\/Contracts\/Listener.php": "0e765132a2af6eabc6c2434ceed3a6ab",
+            "src\/Dummy\/Listener.php": "0ef1423c9ab44e60a86f1806a5f03d62"
+        }
     },
     "classFilterOutcome": {
-        "0d408e72ec3b202eb1196e3edecf1b78": true,
-        "5fc27b1e1a9b36ed92a20199926f1cb5": true,
-        "62695175876480e79fae84d5b1987d18": false,
-        "aad1eabbdeb51d6d93e215a0d34af6d8": false
+        "WyriHaximus\\Broadcast\\Contracts\\Listener": {
+            "ba90d9638cc1226531b0530b4552256e": false
+        },
+        "WyriHaximus\\Broadcast\\Dummy\\AsyncListener": {
+            "ba90d9638cc1226531b0530b4552256e": true
+        },
+        "WyriHaximus\\Broadcast\\Dummy\\Event": {
+            "ba90d9638cc1226531b0530b4552256e": false
+        },
+        "WyriHaximus\\Broadcast\\Dummy\\Listener": {
+            "ba90d9638cc1226531b0530b4552256e": true
+        }
     },
     "collectedItems": {
         "wyrihaximus\/makefiles": {
@@ -28,14 +47,6 @@
             }
         }
     },
-    "failedReflections": [
-        "WyriHaximus\\Broadcast\\Dummy\\BrokenAsyncListener"
-    ],
-    "fileHashes": {
-        "src\/Contracts\/Listener.php": "0e765132a2af6eabc6c2434ceed3a6ab",
-        "src\/Dummy\/AsyncListener.php": "80cce83f8a8b4bac6b04de26f96a0538",
-        "src\/Dummy\/Event.php": "eee7243b959b042edda703bee019fb49",
-        "src\/Dummy\/Listener.php": "0ef1423c9ab44e60a86f1806a5f03d62"
-    },
+    "failedReflections": [],
     "installedJsonHash": "40cd750bba9870f18aada2478b24840a40cd750bba9870f18aada2478b24840a"
 }
